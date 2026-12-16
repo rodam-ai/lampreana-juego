@@ -229,12 +229,25 @@ const TX={};
   for(let i=0;i<7000;i++){g.fillStyle=lr()<.5?'rgba(60,55,50,.1)':'rgba(255,255,250,.18)';g.fillRect(Rl(0,S),Rl(0,S),1,1);}
   TX.render=mkTex(c);}
 }
+// Cristal con visillo de encaje recogido (muy común en las ventanas de la zona)
+{const lr=mulberry32(77),[c,g]=cv(128,128);const gr=g.createLinearGradient(0,0,0,128);gr.addColorStop(0,'#4a5966');gr.addColorStop(1,'#1f272e');g.fillStyle=gr;g.fillRect(0,0,128,128);
+ for(const [x0,x1] of [[0,50],[78,128]]){g.fillStyle='rgba(236,232,222,.88)';g.fillRect(x0,0,x1-x0,128);
+  for(let x=x0;x<x1;x+=3+lr()*3){g.fillStyle=`rgba(${lr()<.5?'150,145,135':'255,255,250'},${.15+lr()*.25})`;g.fillRect(x,0,1.5,128);}
+  for(let i=0;i<260;i++){g.fillStyle='rgba(120,115,105,.18)';g.beginPath();g.arc(x0+lr()*(x1-x0),lr()*128,1+lr()*1.5,0,6.3);g.fill();}}
+ g.fillStyle='rgba(255,255,255,.08)';g.beginPath();g.moveTo(50,0);g.lineTo(78,0);g.lineTo(62,128);g.lineTo(52,128);g.fill();TX.curtain=mkTex(c,false);}
+// Rejas: barrotes con transparencia (antes eran placas negras macizas)
+{const [c,g]=cv(64,64);g.clearRect(0,0,64,64);g.fillStyle='#fff';for(let x=3;x<64;x+=9)g.fillRect(x,0,3,64);g.fillRect(0,0,64,4);g.fillRect(0,60,64,4);g.fillRect(0,30,64,3);TX.bars=new THREE.CanvasTexture(c);}
+// Relieve de teja árabe: hileras curvas y escalón donde solapa cada pieza (mismo módulo que TX.tile)
+{const S=128,[c,g]=cv(S,S),id=g.createImageData(S,S),d=id.data;
+ for(let y=0;y<S;y++)for(let x=0;x<S;x++){const u=((x%16)+.5)/8-1,yy=y%32;let nx=u/Math.sqrt(Math.max(.06,1-u*u))*.6,ny=yy>=27?.7:yy<2?-.25:0;
+  const l=Math.hypot(nx,ny,1),i=(y*S+x)*4;d[i]=(nx/l*.5+.5)*255;d[i+1]=(ny/l*.5+.5)*255;d[i+2]=(1/l*.5+.5)*255;d[i+3]=255;}
+ g.putImageData(id,0,0);TX.tileNorm=new THREE.CanvasTexture(c);TX.tileNorm.wrapS=TX.tileNorm.wrapT=THREE.RepeatWrapping;}
 function textTex(w,h,draw){const [c,g]=cv(w,h);draw(g,w,h);return mkTex(c,false);}
 
 // Material con mapeado en coordenadas de mundo (evita estirar ladrillo/adobe/sillería al escalar cajas)
-function worldMat(opts,scale){const m=new THREE.MeshStandardMaterial(opts);
+function worldMat(opts,scale,grime=false){const m=new THREE.MeshStandardMaterial(opts);
  m.onBeforeCompile=sh=>{sh.uniforms.uTS={value:scale};
-  sh.vertexShader='varying vec3 vWP;\nvarying vec3 vWN;\n'+sh.vertexShader.replace('#include <project_vertex>',`#include <project_vertex>
+  sh.vertexShader=(grime?'#define WALL_GRIME\nattribute float aGround;\nvarying float vGH;\n':'')+'varying vec3 vWP;\nvarying vec3 vWN;\n'+sh.vertexShader.replace('#include <project_vertex>',`#include <project_vertex>
   vec4 wp4=vec4(transformed,1.0);
   #ifdef USE_INSTANCING
   wp4=instanceMatrix*wp4;
@@ -244,12 +257,20 @@ function worldMat(opts,scale){const m=new THREE.MeshStandardMaterial(opts);
   #ifdef USE_INSTANCING
   wn=mat3(instanceMatrix)*wn;
   #endif
-  vWN=normalize(mat3(modelMatrix)*wn);`);
-  sh.fragmentShader='uniform float uTS;\nvarying vec3 vWP;\nvarying vec3 vWN;\n'+sh.fragmentShader.replace('#include <map_fragment>',`
+  vWN=normalize(mat3(modelMatrix)*wn);
+  #ifdef WALL_GRIME
+  vGH=wp4.y-aGround;
+  #endif`);
+  sh.fragmentShader=(grime?'#define WALL_GRIME\nvarying float vGH;\n':'')+'uniform float uTS;\nvarying vec3 vWP;\nvarying vec3 vWN;\n'+sh.fragmentShader.replace('#include <map_fragment>',`
   vec3 an=abs(vWN);vec2 wuv=an.y>0.6?vWP.xz:(an.x>an.z?vWP.zy:vWP.xy);
   vec4 sampledDiffuseColor=texture2D(map,wuv*uTS);
-  diffuseColor*=sampledDiffuseColor;`);};
- m.customProgramCacheKey=()=>'worldmap';return m;}
+  diffuseColor*=sampledDiffuseColor;
+  #ifdef WALL_GRIME
+  float alw=vWP.x*0.7+vWP.z*0.7,lineH=0.6+0.25*sin(alw*1.9)+0.15*sin(alw*4.7+1.3)+0.08*sin(alw*11.0);
+  diffuseColor.rgb*=mix(vec3(1.0),vec3(0.8,0.74,0.66),(1.0-smoothstep(lineH-0.3,lineH+0.05,vGH))*0.85);// humedad por capilaridad
+  diffuseColor.rgb*=mix(vec3(1.0),vec3(0.8,0.75,0.68),(1.0-smoothstep(0.0,0.3,vGH))*0.6);// salpicaduras
+  #endif`);};
+ m.customProgramCacheKey=()=>'worldmap'+(grime?'g':'');return m;}
 const std=(o)=>new THREE.MeshStandardMaterial(o);
 const M={
  adobe:worldMat({map:TX.adobe,roughness:.95},.4),
@@ -257,12 +278,14 @@ const M={
  concrete:worldMat({map:TX.render,color:0xc9c5bc,roughness:.95},.25),
  brick:worldMat({map:TX.brick,roughness:.9},1),
  stone:worldMat({map:TX.stone,roughness:.88},.8),
- roof:std({map:TX.tile,roughness:.82}),
+ roof:std({map:TX.tile,normalMap:TX.tileNorm,roughness:.82}),
+ ridgeTile:std({color:0xd6d0c8,roughness:.85}),
+ grille:std({map:TX.bars,color:0x1d1d1f,alphaTest:.5,metalness:.5,roughness:.55,side:THREE.DoubleSide}),
  metalRoof:std({color:0x8e9296,roughness:.5,metalness:.5}),
  wood:std({color:0xffffff,roughness:.8}),
  frame:std({color:0xffffff,roughness:.7}),
- glass:std({color:0x1a2128,roughness:.2,metalness:.4}),
- glassLit:std({color:0x1a2128,roughness:.2,metalness:.4,emissive:0xffb060,emissiveIntensity:0}),
+ glass:std({map:TX.curtain,roughness:.25,metalness:.1}),
+ glassLit:std({map:TX.curtain,roughness:.25,metalness:.1,emissive:0xffb060,emissiveMap:TX.curtain,emissiveIntensity:0}),
  iron:std({color:0x1d1d1f,roughness:.55,metalness:.6}),
  dark:std({color:0x0e0d0c,roughness:1}),
  cap:std({color:0xa8502d,roughness:.85}),
@@ -557,15 +580,15 @@ function styleOf(p){const h=p.h,r=hrand(h,1),y=p.year||1950,u=p.use;let wall,tin
  return{wall:wall==='block'?'plaster':wall,tint,roof,roofTint:PAL.roof[Math.floor(hrand(h,4)*PAL.roof.length)],plinth,floorH};}
 
 // ---------- constructor de mallas fusionadas ----------
-class MeshBuf{constructor(uv){this.p=[];this.n=[];this.c=[];this.uv=uv?[]:null;}
+class MeshBuf{constructor(uv,gnd){this.p=[];this.n=[];this.c=[];this.uv=uv?[]:null;this.g=gnd?[]:null;}
  tri(a,b,c,col,hint,uva,uvb,uvc){const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
   let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;const l=Math.hypot(nx,ny,nz)||1;nx/=l;ny/=l;nz/=l;
   if(hint&&nx*hint[0]+ny*hint[1]+nz*hint[2]<0){[b,c]=[c,b];[uvb,uvc]=[uvc,uvb];nx=-nx;ny=-ny;nz=-nz;}
-  for(const v of[a,b,c]){this.p.push(v[0],v[1],v[2]);this.n.push(nx,ny,nz);this.c.push(col.r,col.g,col.b);}
+  for(const v of[a,b,c]){this.p.push(v[0],v[1],v[2]);this.n.push(nx,ny,nz);this.c.push(col.r,col.g,col.b);if(this.g)this.g.push(groundH(v[0],v[2]));}
   if(this.uv)this.uv.push(...(uva||[0,0]),...(uvb||[0,0]),...(uvc||[0,0]));}
  quad(a,b,c,d,col,hint){this.tri(a,b,c,col,hint);this.tri(a,c,d,col,hint);}
  build(mat,cast=true){if(!this.p.length)return null;const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(this.p,3));
-  g.setAttribute('normal',new THREE.Float32BufferAttribute(this.n,3));g.setAttribute('color',new THREE.Float32BufferAttribute(this.c,3));if(this.uv)g.setAttribute('uv',new THREE.Float32BufferAttribute(this.uv,2));
+  g.setAttribute('normal',new THREE.Float32BufferAttribute(this.n,3));g.setAttribute('color',new THREE.Float32BufferAttribute(this.c,3));if(this.uv)g.setAttribute('uv',new THREE.Float32BufferAttribute(this.uv,2));if(this.g)g.setAttribute('aGround',new THREE.Float32BufferAttribute(this.g,1));
   g.computeBoundingSphere();const m=new THREE.Mesh(g,mat);m.castShadow=cast;m.receiveShadow=true;scene.add(m);return m;}}
 const cTmp=new THREE.Color();const tintC=hex=>new THREE.Color().setHex(hex);
 
@@ -763,7 +786,7 @@ function obbOf(r){let best=null;for(let i=0;i<r.length;i++){const a=r[i],b=r[(i+
  return{cx:cu*o.ux-cvv*o.uz,cz:cu*o.uz+cvv*o.ux,dx,dz,half,len};}
 function clipHalf(r,o,side){const out=[],dist=p=>((p[0]-o.cx)*-o.dz+(p[1]-o.cz)*o.dx)*side;
  for(let i=0;i<r.length;i++){const a=r[i],b=r[(i+1)%r.length],da=dist(a),db=dist(b);if(da>=0)out.push(a);if((da>=0)!==(db>=0)){const t=da/(da-db);out.push([lerp(a[0],b[0],t),lerp(a[1],b[1],t)]);}}return out;}
-const WB={adobe:new MeshBuf(),plaster:new MeshBuf(),brick:new MeshBuf(),stone:new MeshBuf(),plinth:new MeshBuf()},RB={tile:new MeshBuf(true),tileN:new MeshBuf(true),metal:new MeshBuf()};
+const WB={adobe:new MeshBuf(false,true),plaster:new MeshBuf(false,true),brick:new MeshBuf(false,true),stone:new MeshBuf(false,true),plinth:new MeshBuf()},RB={tile:new MeshBuf(true),tileN:new MeshBuf(true),metal:new MeshBuf()};
 function genBuilding(p,ov={}){const st={...styleOf(p),...ov};const r=p.r;if(r.length<3)return;
  let gmin=1e9,gmax=-1e9;for(const q of r){const g=groundH(q[0],q[1]);gmin=Math.min(gmin,g);gmax=Math.max(gmax,g);}
  const base=gmin-.4,fl=Math.max(p.fl,0),o=obbOf(r),meas=p.hR!=null&&ov.eave===undefined;
@@ -783,17 +806,42 @@ function genBuilding(p,ov={}){const st={...styleOf(p),...ov};const r=p.r;if(r.le
  if(p.rc!=null&&!ov.roofTint){const c=tintC(p.rc),mx=Math.max(c.r,c.g,c.b),sat=mx?(mx-Math.min(c.r,c.g,c.b))/mx:0;
   if(st.roof==='metal'&&sat<.15){rbuf=RB.metal;rc=c.multiplyScalar(1/.62);}else{rbuf=RB.tileN;rc=c.multiplyScalar(1/.82);}
   rc.r=Math.min(rc.r,1);rc.g=Math.min(rc.g,1);rc.b=Math.min(rc.b,1);}
- const ridge=flat?null:{axis:[-o.dz,o.dx],offset:-o.cx*o.dz+o.cz*o.dx};
+ const ridge=flat?null:{axis:[-o.dz,o.dx],offset:-o.cx*o.dz+o.cz*o.dx},rcN=rc.clone().multiply(tintC(0xe2eacb));
  for(const triangle of roofTriangles(r,p.holes,ridge)){
   const v=triangle.map(q=>[q[0],roofY(q)+.02,q[1]]);
   const uv=triangle.map(q=>[((q[0]-o.cx)*o.dx+(q[1]-o.cz)*o.dz)/1.6,Math.abs(dist(q))/1.6]);
-  rbuf.tri(v[0],v[1],v[2],rc,[0,1,0],uv[0],uv[1],uv[2]);
+  // faldón al norte (z = sur): algo de liquen y menos sol
+  const e1=[v[1][0]-v[0][0],v[1][1]-v[0][1],v[1][2]-v[0][2]],e2=[v[2][0]-v[0][0],v[2][1]-v[0][1],v[2][2]-v[0][2]];
+  let ny=e1[2]*e2[0]-e1[0]*e2[2],nz=e1[0]*e2[1]-e1[1]*e2[0];if(ny<0)nz=-nz;const nl=Math.hypot(e1[1]*e2[2]-e1[2]*e2[1],ny,nz)||1;
+  rbuf.tri(v[0],v[1],v[2],nz/nl<-.12&&rbuf!==RB.metal?rcN:rc,[0,1,0],uv[0],uv[1],uv[2]);
  }
+ if(!flat)roofKit(p,st,o,eave,tanP,dist,rc,rbuf);
  if(flat){// pretil
   for(const ring of [r,...p.holes])for(let i=0;i<ring.length;i++){const a=ring[i],b=ring[(i+1)%ring.length];const L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(L<.05)continue;const nx=(b[1]-a[1])/L,nz=-(b[0]-a[0])/L;wb.quad([a[0],eave,a[1]],[b[0],eave,b[1]],[b[0],eave+.6,b[1]],[a[0],eave+.6,a[1]],col,[nx,0,nz]);}}
  // colisión: cada muro es un segmento
  for(const ring of [r,...p.holes])for(let i=0;i<ring.length;i++){const a=ring[i],b=ring[(i+1)%ring.length];segCol(a[0],a[1],b[0],b[1],.1,'wall');}
  if(!ov.noOpen)openings(p,st);}
+// Alero volado con canto de teja, cornisa de ladrillo, caballete y chimenea
+function roofKit(p,st,o,eave,tanP,dist,rc,rbuf){const r=p.r,metal=rbuf===RB.metal,ovh=metal?.22:.4,roofTop=eave+tanP*o.half;
+ const uvq=q=>[((q[0]-o.cx)*o.dx+(q[1]-o.cz)*o.dz)/1.6,Math.abs(dist(q))/1.6],edgeC=rc.clone().multiplyScalar(.72);
+ const old=p.year<1965&&(st.wall==='adobe'||st.wall==='plaster'||st.wall==='brick'),cornC=tintC(hrand(p.h,36)<.5?0xf1ede5:0xe0bfa2);
+ for(let i=0;i<r.length;i++){if(p.f[i]===0)continue;const a=r[i],b=r[(i+1)%r.length],L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(L<.8)continue;
+  if(Math.abs(dist(a))<o.half-.15||Math.abs(dist(b))<o.half-.15)continue;// sólo bordes de alero, no piñones
+  const nx=(b[1]-a[1])/L,nz=-(b[0]-a[0])/L,y0=eave+.02,y1=y0-tanP*ovh,A=[a[0]+nx*ovh,a[1]+nz*ovh],B=[b[0]+nx*ovh,b[1]+nz*ovh];
+  const a3=[a[0],y0,a[1]],b3=[b[0],y0,b[1]],A3=[A[0],y1,A[1]],B3=[B[0],y1,B[1]];
+  rbuf.tri(a3,b3,B3,rc,[0,1,0],uvq(a),uvq(b),uvq(B));rbuf.tri(a3,B3,A3,rc,[0,1,0],uvq(a),uvq(B),uvq(A));
+  const th=metal?.05:.13;rbuf.tri(A3,B3,[B[0],y1-th,B[1]],edgeC,[nx,0,nz],[0,0],[1,0],[1,.1]);rbuf.tri(A3,[B[0],y1-th,B[1]],[A[0],y1-th,A[1]],edgeC,[nx,0,nz],[0,0],[1,.1],[0,.1]);
+  if(old&&p.f[i]===2&&hrand(p.h,33)<.75){const cx=(a[0]+b[0])/2,cz=(a[1]+b[1])/2,rot=Math.atan2(b[0]-a[0],b[1]-a[1]);
+   addI('cornice',cx+nx*.1,eave-.12,cz+nz*.1,.2,.22,L,rot,cornC);addI('cornice',cx+nx*.05,eave-.31,cz+nz*.05,.1,.15,L,rot,cornC);}}
+ // caballete: tramos de la línea de cumbrera que caen dentro de la planta
+ const ax=o.dx,az=o.dz,hl=o.len/2,runs=[];let run=null;
+ for(let t=-hl;t<=hl+1e-6;t+=.5){if(pointInFootprint(o.cx+ax*t,o.cz+az*t,r,p.holes)){if(run)run[1]=t;else run=[t,t];}else if(run){runs.push(run);run=null;}}if(run)runs.push(run);
+ const rot=Math.atan2(ax,az);
+ for(const [t0,t1] of runs){const l=t1-t0+.5,tm=(t0+t1)/2;if(l<1)continue;addI('ridge',o.cx+ax*tm,roofTop+.07,o.cz+az*tm,metal?.25:.36,metal?.06:.17,l,rot,metal?rc:rc.clone().multiplyScalar(.92));}
+ // chimenea encalada con tejadillo, típica de la Tierra de Campos
+ if(p.use===1&&!metal&&runs.length&&hrand(p.h,34)<.75&&o.len>4){const [t0,t1]=runs.reduce((m,x)=>x[1]-x[0]>m[1]-m[0]?x:m);if(t1-t0>1.5){
+  const t=lerp(t0+.6,t1-.6,hrand(p.h,35)),x=o.cx+ax*t,z=o.cz+az*t,H=1.1+hrand(p.h,37)*.6,y0=roofTop-.5,cc=tintC(hrand(p.h,38)<.7?0xf3f0e8:0xd8c3a6);
+  addI('chim',x,y0+H/2,z,.6,H,.6,rot,cc);addI('cap',x,y0+H+.04,z,.78,.08,.78,rot);addI('chimroof',x,y0+H+.27,z,1,1,1,rot+Math.PI/4,rc);}}}
 function openings(p,st){const r=p.r,fl=Math.max(1,p.fl),industrial=p.use===2||p.use===3;let doorEdge=-1,best=0;
  for(let i=0;i<r.length;i++){if(p.f[i]===0)continue;const a=r[i],b=r[(i+1)%r.length],L=Math.hypot(b[0]-a[0],b[1]-a[1]);const sc=L*(p.f[i]===2?2:1);if(sc>best&&L>2.2){best=sc;doorEdge=i;}}
  const fc=tintC([0xe9e6de,0x5a3a22,0x2f4a2e,0xd9d2c3,0x6e4b2a,0x7a2a20][Math.floor(hrand(p.h,5)*6)]),dc=tintC([0x5a3a22,0x4a2e1a,0x2f4a2e,0x6b2a22,0x3b3b3b,0x6e4b2a,0x274055,0x8a5a2a][Math.floor(hrand(p.h,6)*8)]);
@@ -802,14 +850,16 @@ function openings(p,st){const r=p.r,fl=Math.max(1,p.fl),industrial=p.use===2||p.
   const at=(s,y,d,w,h,th,list,c)=>{const x=a[0]+tx*s+nx*d,z=a[1]+tz*s+nz*d;addI(list,x,y,z,w,h,th,rot,c);};
   const gyA=groundH(a[0],a[1]),gyB=groundH(b[0],b[1]),gy=s=>lerp(gyA,gyB,s/L);
   let doorS=-99;
+  const lime=(st.wall==='plaster'||st.wall==='adobe')&&hrand(p.h,31)<.6,shut=(p.year||1950)<1985&&hrand(p.h,32)<.45,limeC=tintC(0xe4ddcf);
+  const deco=(s,y,w,h)=>{if(lime)at(s,y,.012,w+.34,h+.36,.025,'frame',limeC);if(shut&&s-w/2-.52>.15&&s+w/2+.52<L-.15){at(s-w/2-.25,y,.07,.46,h,.04,'door',dc);at(s+w/2+.25,y,.07,.46,h,.04,'door',dc);}};
   if(i===doorEdge){if(industrial){doorS=L/2;const w=Math.min(3.4,L-1);at(doorS,gy(doorS)+1.5,.05,w,3,.12,'door',dc);}
    else{doorS=clamp(L*hrand(p.h,8),1.2,L-1.2);at(doorS,gy(doorS)+1.15,.05,1.15,2.3,.1,'door',dc);at(doorS,gy(doorS)+2.42,.06,1.5,.18,.12,'plinth');}}
   if(industrial){if(f===2||hrand(p.h+i,9)<.4){const n=Math.floor(L/6);for(let k=0;k<n;k++){const s=(k+.5)*L/n;if(Math.abs(s-doorS)<2.6)continue;at(s,Math.min(p.eave-1,gy(s)+3),.04,.9,.6,.08,'pane');}}continue;}
   const n=Math.max(0,Math.floor((L-.6)/(f===2?2.9:4.2)));
   for(let k=0;k<n;k++){const s=(k+.5)*L/n;const g=gy(s);
-   if(Math.abs(s-doorS)>1.4&&(f===2||hrand(p.h+i*7+k,10)<.5)){at(s,g+1.55,.02,1.08,1.25,.04,'frame',fc);at(s,g+1.55,.04,.86,1.03,.08,hrand(p.h+k,11)<.3?'paneL':'pane');if(f===2&&hrand(p.h+k,12)<.55)at(s,g+1.55,.16,1.0,1.2,.05,'iron');at(s,g+.88,.1,1.2,.08,.22,'plinth');}
-   for(let fz=1;fz<fl;fz++){const y=g+fz*st.floorH+1.45;if(y>p.eave-.4)break;at(s,y,.02,1.12,1.45,.04,'frame',fc);at(s,y,.04,.9,1.23,.08,hrand(p.h+k+fz,13)<.33?'paneL':'pane');
-    if(f===2&&hrand(p.h+k*3+fz,14)<.35){at(s,y-.75,.3,1.6,.1,.6,'plinth');at(s,y-.3,.58,1.6,.85,.04,'iron');}}}}}
+   if(Math.abs(s-doorS)>1.4&&(f===2||hrand(p.h+i*7+k,10)<.5)){at(s,g+1.55,.02,1.08,1.25,.04,'frame',fc);deco(s,g+1.55,1.08,1.25);at(s,g+1.55,.04,.86,1.03,.08,hrand(p.h+k,11)<.3?'paneL':'pane');if(f===2&&hrand(p.h+k,12)<.55)at(s,g+1.55,.16,1.0,1.2,.05,'grille');at(s,g+.88,.1,1.2,.08,.22,'plinth');}
+   for(let fz=1;fz<fl;fz++){const y=g+fz*st.floorH+1.45;if(y>p.eave-.4)break;at(s,y,.02,1.12,1.45,.04,'frame',fc);deco(s,y,1.12,1.45);at(s,y,.04,.9,1.23,.08,hrand(p.h+k+fz,13)<.33?'paneL':'pane');
+    if(f===2&&hrand(p.h+k*3+fz,14)<.35){at(s,y-.75,.3,1.6,.1,.6,'plinth');at(s,y-.3,.58,1.6,.85,.04,'grille');}}}}}
 // teja en gris neutro (luminancia media ~0.82) para teñirla con el color medido en la ortofoto
 function tileNeutral(){const src=TX.tile.image,[c,g]=cv(src.width,src.height);g.drawImage(src,0,0);const id=g.getImageData(0,0,c.width,c.height),d=id.data;let m=0;
  for(let i=0;i<d.length;i+=4)m+=.3*d[i]+.59*d[i+1]+.11*d[i+2];m/=d.length/4;
@@ -829,14 +879,15 @@ function buildBuildings(){const sp=DATA.special;
   if(p.round){const [cx,cz]=centroid(p.r);genRound(p,cx,cz,Math.sqrt(Math.abs(polyArea(p.r))/Math.PI));continue;}
   genBuilding(p);}
  buildChurch(church);
- WB.adobe.build(worldMat({map:TX.adobe,vertexColors:true,roughness:.95},.4));WB.plaster.build(worldMat({map:TX.render,vertexColors:true,roughness:.9},.25));
- WB.brick.build(worldMat({map:TX.brick,vertexColors:true,roughness:.9},1));WB.stone.build(worldMat({map:TX.stone,vertexColors:true,roughness:.88},.8));
+ WB.adobe.build(worldMat({map:TX.adobe,vertexColors:true,roughness:.95},.4,true));WB.plaster.build(worldMat({map:TX.render,vertexColors:true,roughness:.9},.25,true));
+ WB.brick.build(worldMat({map:TX.brick,vertexColors:true,roughness:.9},1,true));WB.stone.build(worldMat({map:TX.stone,vertexColors:true,roughness:.88},.8,true));
  WB.plinth.build(worldMat({map:TX.stone,vertexColors:true,roughness:.9},.8),false);
- RB.tile.build(std({map:TX.tile,vertexColors:true,roughness:.82,side:THREE.DoubleSide}));RB.tileN.build(std({map:tileNeutral(),vertexColors:true,roughness:.82,side:THREE.DoubleSide}));RB.metal.build(std({color:0x9a9ea2,vertexColors:true,roughness:.55,metalness:.45,side:THREE.DoubleSide}));
+ RB.tile.build(std({map:TX.tile,normalMap:TX.tileNorm,vertexColors:true,roughness:.82,side:THREE.DoubleSide}));RB.tileN.build(std({map:tileNeutral(),normalMap:TX.tileNorm,vertexColors:true,roughness:.82,side:THREE.DoubleSide}));RB.metal.build(std({color:0x9a9ea2,vertexColors:true,roughness:.55,metalness:.45,side:THREE.DoubleSide}));
  // tapias de corral
  for(const [a,b] of DATA.walls){const L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(L<.6)continue;const cx=(a[0]+b[0])/2,cz=(a[1]+b[1])/2,hh=hashStr(cx.toFixed(1)+cz.toFixed(1));
   const h=1.9+hrand(hh,1)*.7,g=Math.min(groundH(a[0],a[1]),groundH(b[0],b[1]))-.2,rot=Math.atan2(b[0]-a[0],b[1]-a[1]);
-  addI('tapia',cx,g+h/2,cz,.45,h,L,rot,tintC(PAL.adobe[hh%PAL.adobe.length]));addI('cap',cx,g+h+.07,cz,.62,.14,L+.05,rot);segCol(a[0],a[1],b[0],b[1],.22,'wall');}}
+  addI('tapia',cx,g+h/2,cz,.45,h,L,rot,tintC(PAL.adobe[hh%PAL.adobe.length]));addI('cap',cx,g+h+.07,cz,.62,.14,L+.05,rot);segCol(a[0],a[1],b[0],b[1],.22,'wall');
+  if(L>5.5&&hrand(hh,4)<.35){const dw=Math.min(3.2,L-1.5),dh=Math.min(h-.15,2.4);addI('door',cx,g+.2+dh/2,cz,.52,dh,dw,rot,tintC([0x5a3a22,0x4a2e1a,0x2f4a2e,0x6b2a22,0x274055][hh%5]));}}}
 // iglesia: nave alta de sillería y ladrillo + torre (posición a confirmar con fotos)
 let STORK=null;
 function buildChurch(parts){if(!parts.length)return;const big=parts.reduce((a,b)=>Math.abs(polyArea(a.r))>Math.abs(polyArea(b.r))?a:b);
@@ -1541,7 +1592,7 @@ function buildWorld(){
  buildTerrain();buildGraph();buildRoads();buildWater();buildBuildings();buildLamps();buildVegetation();buildSigns();buildTufts();
  const cyl=(a,b,h,s)=>new THREE.CylinderGeometry(a,b,h,s);
  buildI('door',G.box,M.wood);buildI('frame',G.box,M.frame,false);buildI('pane',G.box,M.glass,false);buildI('paneL',G.box,M.glassLit,false);
- buildI('iron',G.box,M.iron,false);buildI('cap',G.box,M.cap);buildI('plinth',G.box,M.plinth,false);buildI('tapia',G.box,M.adobe);
+ buildI('iron',G.box,M.iron,false);buildI('grille',G.box,M.grille,false);buildI('cornice',G.box,M.white);buildI('ridge',G.box,M.ridgeTile);buildI('chim',G.box,M.white);buildI('chimroof',new THREE.ConeGeometry(.62,.42,4),M.ridgeTile);buildI('cap',G.box,M.cap);buildI('plinth',G.box,M.plinth,false);buildI('tapia',G.box,M.adobe);
  IM.lampPole=buildI('lampPole',cyl(.07,.1,4.2,8),M.iron);IM.lampHead=buildI('lampHead',cyl(.2,.3,.45,6),M.lampHead,false);buildI('lampArm',G.box,M.iron,false);
  buildI('trunk',cyl(.14,.22,1,6),M.trunk);buildI('crown',new THREE.SphereGeometry(.5,9,7),M.crown);buildI('cypress',new THREE.ConeGeometry(.9,8,8),M.cypress);
  buildI('reed',new THREE.ConeGeometry(.12,1.6,4),M.reed,false);
