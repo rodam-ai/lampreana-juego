@@ -379,6 +379,13 @@ function clipRoofPolygon(polygon,axis,offset,side){
  }
  return out;
 }
+// Faldones de un tejado definido como el mínimo de varios planos y = A·x + B·z + C:
+// cada triángulo de la planta se recorta a la región donde manda cada plano.
+function planeRoofTriangles(outer,holes,planes){const out=[];
+ for(const tri of roofTriangles(outer,holes,null))for(let i=0;i<planes.length;i++){let poly=tri;const P=planes[i];
+  for(let j=0;j<planes.length&&poly.length>=3;j++){if(j===i)continue;const Q=planes[j];poly=clipRoofPolygon(poly,[P[0]-Q[0],P[1]-Q[1]],Q[2]-P[2],-1);}
+  for(let k=1;k<poly.length-1;k++){const a=poly[0],b=poly[k],c=poly[k+1];if(Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))>1e-8)out.push([a,b,c]);}}
+ return out;}
 function roofTriangles(outer,holes=[],ridge=null){
  const contour=outer.map(p=>new THREE.Vector2(...p)),interiors=holes.map(r=>r.map(p=>new THREE.Vector2(...p)));
  const faces=THREE.ShapeUtils.triangulateShape(contour,interiors);
@@ -563,7 +570,7 @@ function nearestStream(x,z){let best=null,bd=1e9;for(const s of streamG.q(x,z)){
 // hE/hR: alero y cumbrera estimados con MDS; rc: color aproximado del tejado en ortofoto
 const PARTS=DATA.parts.map(value=>{
  if(!Array.isArray(value)){const v=value.render;return{...value,fl:v.floors,use:v.use,year:v.year,round:false,ref:value.parentId,
-  r:value.outer,holes:value.holes,f:v.facades,hE:v.eave,hR:v.ridge,rc:v.roofColor,h:hashStr(value.parentId||value.id)};}
+  r:value.outer,holes:value.holes,f:v.facades,hE:v.eave,hR:v.ridge,rc:v.roofColor,lid:v.lidar,h:hashStr(value.parentId||value.id)};}
  const [fl,use,year,round,ref,c,f,hE,hR,rc]=value;return{fl,use,year,round,ref,r:flat2pts(c),holes:[],f,hE,hR,rc,h:hashStr(ref)};
 });
 const partG=new SGrid(20);PARTS.forEach((p,i)=>{p.bb=bboxOf(p.r);partG.add(i,p.bb[0],p.bb[1],p.bb[2],p.bb[3]);});
@@ -794,11 +801,25 @@ function genBuilding(p,ov={}){const st={...styleOf(p),...ov};const r=p.r;if(r.le
  if(meas){eave=gmax+p.hE;const rise=p.hR-p.hE;tanP=clamp(rise/Math.max(o.half,.5),0,1.1);flatM=rise<.35;if(fl>=1)st.floorH=clamp((p.hE-.3)/fl,2.3,3.4);}
  p.eave=eave;p.base=base;p.gmax=gmax;
  const dist=q=>(q[0]-o.cx)*-o.dz+(q[1]-o.cz)*o.dx;
- const flat=ov.flat||flatM||o.half<1.2;const roofY=q=>flat?eave:eave+tanP*Math.max(0,o.half-Math.abs(dist(q)));p.roofY=roofY;p.obb=o;
+ let flat=ov.flat||flatM||o.half<1.2,roofY=q=>flat?eave:eave+tanP*Math.max(0,o.half-Math.abs(dist(q))),planes=null,ridgeSeg=null;
+ // Tejado medido con LiDAR (tools/lidar_tejados.py): el tejado es el mínimo de sus planos
+ const L=ov.eave===undefined&&!ov.flat?p.lid:null;
+ if(L&&L.pl&&L.pl.length){const pl=L.pl,ry=q=>{let m=1e9;for(const P of pl)m=Math.min(m,P[0]*q[0]+P[1]*q[1]+P[2]);return m;},ev=Math.min(...r.map(ry));
+  if(ev>gmax+1.8&&ev<gmax+30){
+   if(L.t==='flat'){flat=true;eave=pl[0][2];roofY=()=>eave;}
+   else{flat=false;planes=pl;roofY=ry;eave=ev;const gl=Math.hypot(pl[0][0],pl[0][1])||1;tanP=gl;
+    if(L.rg){const [A,B]=L.rg,dx=B[0]-A[0],dz=B[1]-A[1],l=Math.hypot(dx,dz);ridgeSeg=L.rg;
+     Object.assign(o,{cx:(A[0]+B[0])/2,cz:(A[1]+B[1])/2,dx:l>.01?dx/l:-pl[0][1]/gl,dz:l>.01?dz/l:pl[0][0]/gl,len:l});}
+    else Object.assign(o,{dx:-pl[0][1]/gl,dz:pl[0][0]/gl});// a un agua: eje según la horizontal del faldón
+    let hm=0;for(const q of r)hm=Math.max(hm,Math.abs(dist(q)));o.half=hm;}
+   p.eave=eave;}}
+ p.roofY=roofY;p.obb=o;
  // muros (con piñones donde el tejado sube)
  const col=tintC(st.tint),wb=WB[st.wall];
  for(const ring of [r,...p.holes])for(let i=0;i<ring.length;i++){const a=ring[i],b=ring[(i+1)%ring.length];const L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(L<.05)continue;const nx=(b[1]-a[1])/L,nz=-(b[0]-a[0])/L;
-  const seg=[a];const da=dist(a),db=dist(b);if(!flat&&da*db<0){const t=da/(da-db);seg.push([lerp(a[0],b[0],t),lerp(a[1],b[1],t)]);}seg.push(b);
+  const seg=[a];if(planes){const ts=[];for(let m=0;m<planes.length;m++)for(let n=m+1;n<planes.length;n++){const P=planes[m],Q=planes[n],f=q=>(P[0]-Q[0])*q[0]+(P[1]-Q[1])*q[1]+P[2]-Q[2],fa=f(a),fb=f(b);if(fa*fb<0)ts.push(fa/(fa-fb));}
+   ts.sort((x,y)=>x-y);for(const t of ts)seg.push([lerp(a[0],b[0],t),lerp(a[1],b[1],t)]);}
+  else{const da=dist(a),db=dist(b);if(!flat&&da*db<0){const t=da/(da-db);seg.push([lerp(a[0],b[0],t),lerp(a[1],b[1],t)]);}}seg.push(b);
   for(let k=0;k<seg.length-1;k++){const p0=seg[k],p1=seg[k+1];wb.quad([p0[0],base,p0[1]],[p1[0],base,p1[1]],[p1[0],roofY(p1),p1[1]],[p0[0],roofY(p0),p0[1]],col,[nx,0,nz]);}
   if(st.plinth&&ring===r&&p.f[i]===2){const ga=groundH(a[0],a[1]),gb=groundH(b[0],b[1]),o2=.05;WB.plinth.quad([a[0]+nx*o2,base,a[1]+nz*o2],[b[0]+nx*o2,base,b[1]+nz*o2],[b[0]+nx*o2,gb+.85,b[1]+nz*o2],[a[0]+nx*o2,ga+.85,a[1]+nz*o2],tintC(0xd8d0c0),[nx,0,nz]);}}
  // tejado
@@ -807,26 +828,30 @@ function genBuilding(p,ov={}){const st={...styleOf(p),...ov};const r=p.r;if(r.le
   if(st.roof==='metal'&&sat<.15){rbuf=RB.metal;rc=c.multiplyScalar(1/.62);}else{rbuf=RB.tileN;rc=c.multiplyScalar(1/.82);}
   rc.r=Math.min(rc.r,1);rc.g=Math.min(rc.g,1);rc.b=Math.min(rc.b,1);}
  const ridge=flat?null:{axis:[-o.dz,o.dx],offset:-o.cx*o.dz+o.cz*o.dx},rcN=rc.clone().multiply(tintC(0xe2eacb));
- for(const triangle of roofTriangles(r,p.holes,ridge)){
+ for(const triangle of planes?planeRoofTriangles(r,p.holes,planes):roofTriangles(r,p.holes,ridge)){
   const v=triangle.map(q=>[q[0],roofY(q)+.02,q[1]]);
-  const uv=triangle.map(q=>[((q[0]-o.cx)*o.dx+(q[1]-o.cz)*o.dz)/1.6,Math.abs(dist(q))/1.6]);
+  let uv=triangle.map(q=>[((q[0]-o.cx)*o.dx+(q[1]-o.cz)*o.dz)/1.6,Math.abs(dist(q))/1.6]);
+  if(planes){// tejas siguiendo la línea de máxima pendiente de cada faldón
+   const cx=(triangle[0][0]+triangle[1][0]+triangle[2][0])/3,cz=(triangle[0][1]+triangle[1][1]+triangle[2][1])/3;let P=planes[0],mv=1e9;
+   for(const Q of planes){const y=Q[0]*cx+Q[1]*cz+Q[2];if(y<mv){mv=y;P=Q;}}const g=Math.hypot(P[0],P[1]);
+   if(g>.01)uv=triangle.map(q=>[(q[0]*-P[1]+q[1]*P[0])/g/1.6,-(q[0]*P[0]+q[1]*P[1])/g/1.6]);}
   // faldón al norte (z = sur): algo de liquen y menos sol
   const e1=[v[1][0]-v[0][0],v[1][1]-v[0][1],v[1][2]-v[0][2]],e2=[v[2][0]-v[0][0],v[2][1]-v[0][1],v[2][2]-v[0][2]];
   let ny=e1[2]*e2[0]-e1[0]*e2[2],nz=e1[0]*e2[1]-e1[1]*e2[0];if(ny<0)nz=-nz;const nl=Math.hypot(e1[1]*e2[2]-e1[2]*e2[1],ny,nz)||1;
   rbuf.tri(v[0],v[1],v[2],nz/nl<-.12&&rbuf!==RB.metal?rcN:rc,[0,1,0],uv[0],uv[1],uv[2]);
  }
- if(!flat)roofKit(p,st,o,eave,tanP,dist,rc,rbuf);
+ if(!flat)roofKit(p,st,o,eave,tanP,dist,rc,rbuf,ridgeSeg?ridgeSeg[2]:eave+tanP*o.half,!planes||!!ridgeSeg);
  if(flat){// pretil
   for(const ring of [r,...p.holes])for(let i=0;i<ring.length;i++){const a=ring[i],b=ring[(i+1)%ring.length];const L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(L<.05)continue;const nx=(b[1]-a[1])/L,nz=-(b[0]-a[0])/L;wb.quad([a[0],eave,a[1]],[b[0],eave,b[1]],[b[0],eave+.6,b[1]],[a[0],eave+.6,a[1]],col,[nx,0,nz]);}}
  // colisión: cada muro es un segmento
  for(const ring of [r,...p.holes])for(let i=0;i<ring.length;i++){const a=ring[i],b=ring[(i+1)%ring.length];segCol(a[0],a[1],b[0],b[1],.1,'wall');}
  if(!ov.noOpen)openings(p,st);}
 // Alero volado con canto de teja, cornisa de ladrillo, caballete y chimenea
-function roofKit(p,st,o,eave,tanP,dist,rc,rbuf){const r=p.r,metal=rbuf===RB.metal,ovh=metal?.22:.4,roofTop=eave+tanP*o.half;
+function roofKit(p,st,o,eave,tanP,dist,rc,rbuf,roofTop,hasRidge){const r=p.r,metal=rbuf===RB.metal,ovh=metal?.22:.4;
  const uvq=q=>[((q[0]-o.cx)*o.dx+(q[1]-o.cz)*o.dz)/1.6,Math.abs(dist(q))/1.6],edgeC=rc.clone().multiplyScalar(.72);
  const old=p.year<1965&&(st.wall==='adobe'||st.wall==='plaster'||st.wall==='brick'),cornC=tintC(hrand(p.h,36)<.5?0xf1ede5:0xe0bfa2);
  for(let i=0;i<r.length;i++){if(p.f[i]===0)continue;const a=r[i],b=r[(i+1)%r.length],L=Math.hypot(b[0]-a[0],b[1]-a[1]);if(L<.8)continue;
-  if(Math.abs(dist(a))<o.half-.15||Math.abs(dist(b))<o.half-.15)continue;// sólo bordes de alero, no piñones
+  if(p.roofY(a)-eave>.15||p.roofY(b)-eave>.15)continue;// sólo bordes de alero, no piñones
   const nx=(b[1]-a[1])/L,nz=-(b[0]-a[0])/L,y0=eave+.02,y1=y0-tanP*ovh,A=[a[0]+nx*ovh,a[1]+nz*ovh],B=[b[0]+nx*ovh,b[1]+nz*ovh];
   const a3=[a[0],y0,a[1]],b3=[b[0],y0,b[1]],A3=[A[0],y1,A[1]],B3=[B[0],y1,B[1]];
   rbuf.tri(a3,b3,B3,rc,[0,1,0],uvq(a),uvq(b),uvq(B));rbuf.tri(a3,B3,A3,rc,[0,1,0],uvq(a),uvq(B),uvq(A));
@@ -835,7 +860,7 @@ function roofKit(p,st,o,eave,tanP,dist,rc,rbuf){const r=p.r,metal=rbuf===RB.meta
    addI('cornice',cx+nx*.1,eave-.12,cz+nz*.1,.2,.22,L,rot,cornC);addI('cornice',cx+nx*.05,eave-.31,cz+nz*.05,.1,.15,L,rot,cornC);}}
  // caballete: tramos de la línea de cumbrera que caen dentro de la planta
  const ax=o.dx,az=o.dz,hl=o.len/2,runs=[];let run=null;
- for(let t=-hl;t<=hl+1e-6;t+=.5){if(pointInFootprint(o.cx+ax*t,o.cz+az*t,r,p.holes)){if(run)run[1]=t;else run=[t,t];}else if(run){runs.push(run);run=null;}}if(run)runs.push(run);
+ if(hasRidge)for(let t=-hl;t<=hl+1e-6;t+=.5){if(pointInFootprint(o.cx+ax*t,o.cz+az*t,r,p.holes)){if(run)run[1]=t;else run=[t,t];}else if(run){runs.push(run);run=null;}}if(run)runs.push(run);
  const rot=Math.atan2(ax,az);
  for(const [t0,t1] of runs){const l=t1-t0+.5,tm=(t0+t1)/2;if(l<1)continue;addI('ridge',o.cx+ax*tm,roofTop+.07,o.cz+az*tm,metal?.25:.36,metal?.06:.17,l,rot,metal?rc:rc.clone().multiplyScalar(.92));}
  // chimenea encalada con tejadillo, típica de la Tierra de Campos
