@@ -1038,6 +1038,8 @@ function buildSigns(){
 // ---------- superficie bajo las ruedas ----------
 function surfaceAt(x,z){const nr=nearestRoad(x,z,true);if(nr&&nr.d<.4){const s=nr.r.s;return[s==='asphalt'?'asphalt':s,ROADS.indexOf(nr.r)];}
  if(inUrban(x,z)){if(inManz(x,z))return['dirt',-1];if(nr&&nr.d<5)return['street',-1];}
+ // Franja de tierra junto a la carretera: salirse un poco no es meterse en el cereal
+ if(nr&&nr.d<2.2&&nr.r.s==='asphalt')return['shoulder',ROADS.indexOf(nr.r)];
  const w=waterAt(x,z);if(w&&groundH(x,z)<w.y)return['water',-1];if(w)return['marsh',-1];return['field',-1];}
 const waterLevelAt=(x,z)=>{const w=waterAt(x,z);return w?w.y:-1e9;};
 
@@ -1082,13 +1084,18 @@ function genRoute(start,prev,filter,len){const N=GRAPH.nodes,out=[start];let cur
  return out;}
 const nodesToPts=ns=>densifyPts(ns.map(i=>[GRAPH.nodes[i].x,GRAPH.nodes[i].z]),5);
 
-// =============== DIRECCIÓN DEL JUGADOR ===============
-// Perfiles de dirección: solo los usa el coche del jugador; el tráfico sigue con el giro original.
-// aLat: aceleración lateral máxima (m/s²) · inRate: velocidad de entrada del volante parado (1/s)
+// =============== DINÁMICA DEL VEHÍCULO ===============
+// Perfiles de conducción: solo los usa el coche del jugador; el tráfico sigue con la física original.
+// aLo/aHi/aV: aceleración lateral máxima (m/s²) a poca velocidad, a mucha, y velocidad (m/s) del punto medio
+// rMin: radio mínimo de giro sin freno de mano (m) · inRate: velocidad de entrada del volante parado (1/s)
 // inV: velocidad (m/s) a la que la entrada va a la mitad · ret: retorno al centro y contravolante (1/s)
-// sens: multiplicador de giro · hbLat: margen extra con freno de mano para poder derrapar
+// prog: progresividad (0 lineal; más alto, el primer tramo del volante gira menos) · sens: multiplicador de giro
+// hbLat: margen extra con freno de mano para poder derrapar · grip: agarre lateral sobre el del vehículo
+// thrUp/brkUp: subida del gas y del freno (1/s) · pedalDown: suelta del pedal (1/s)
+// accelMax/brakeMax: topes de aceleración y freno (m/s²); el tractor, que no llega, queda igual · surfRate: rapidez (1/s) con que se nota un cambio de firme
 const STEER_PROFILES={
- normal:{aLat:14,inRate:4,inV:15,ret:7,sens:1,hbLat:1.8}};
+ normal:{aLo:13,aHi:7,aV:10,rMin:4,inRate:3.8,inV:16,ret:7,prog:.35,sens:1,hbLat:1.8,grip:1.8,
+  thrUp:3.5,brkUp:5,pedalDown:10,accelMax:9.5,brakeMax:16,surfRate:5}};
 // Mueve el volante hacia la entrada a ritmo constante: un toque corto da giro parcial, no el tope
 function steerToward(cur,target,v,dt,P){
  const back=target===0||cur*target<0||Math.abs(target)<Math.abs(cur);
@@ -1098,10 +1105,44 @@ function steerToward(cur,target,v,dt,P){
  // En un contravolante se para en el centro; el paso siguiente ya es entrada
  return cur*next<0?0:next;
 }
+// Pedal progresivo: con teclado un toque corto dosifica en vez de dar todo el gas o todo el freno
+function pedalToward(cur,target,braking,dt,P){
+ const up=target!==0&&cur*target>=0&&Math.abs(target)>Math.abs(cur);
+ const d=(up?(braking?P.brkUp:P.thrUp):P.pedalDown)*dt,diff=target-cur;
+ if(Math.abs(diff)<=d)return target;
+ const next=cur+Math.sign(diff)*d;
+ return cur*next<0?0:next;
+}
+// Aceleración lateral máxima según la velocidad: firme en el pueblo y más tranquila en carretera
+const latLimit=(v,P)=>P.aHi+(P.aLo-P.aHi)/(1+Math.abs(v)/P.aV);
 // Giro objetivo (rad/s) con el tope de aceleración lateral; base es el giro original del vehículo
 function steerYaw(steer,vF,base,hb,P){
- const lim=P.aLat*(hb?P.hbLat:1)/Math.max(1,Math.abs(vF));
- return -steer*P.sens*Math.sign(base)*Math.min(Math.abs(base),lim);
+ const v=Math.abs(vF),eff=steer*(1-P.prog+P.prog*Math.abs(steer));
+ let lim=latLimit(v,P)*(hb?P.hbLat:1)/Math.max(1,v);
+ if(!hb)lim=Math.min(lim,v/P.rMin);
+ return -eff*P.sens*Math.sign(base)*Math.min(Math.abs(base),lim);
+}
+// Un paso de la dinámica: o es el vehículo, S su ficha y su el firme bajo él; P es el perfil o nada (tráfico)
+function vehicleDynamics(o,S,su,thr,steerIn,hb,P,dt){
+ let grip=su.grip,drag=su.drag,mx=su.max,accel=S.accel,brake=S.brake;
+ if(P){o.steer=steerToward(o.steer,steerIn,o.vF,dt,P);
+  // El firme se nota en una fracción de segundo: rozar el arcén no da un tirón
+  if(o.sg===undefined){o.sg=grip;o.sd=drag;o.sm=mx;}
+  const k=1-Math.exp(-P.surfRate*dt);o.sg+=(grip-o.sg)*k;o.sd+=(drag-o.sd)*k;o.sm+=(mx-o.sm)*k;grip=o.sg;drag=o.sd;mx=o.sm;
+  accel=Math.min(accel,P.accelMax);brake=Math.min(brake,P.brakeMax);}
+ else o.steer+=(steerIn-o.steer)*Math.min(1,dt*(Math.abs(steerIn)<Math.abs(o.steer)?8:5));
+ const fx=Math.sin(o.h),fz=Math.cos(o.h),rx=-fz,rz=fx;let vF=o.vx*fx+o.vz*fz,vL=o.vx*rx+o.vz*rz;const v0=vF,vmax=S.max*mx;o.brakeOn=false;
+ if(P){o.pedal=pedalToward(o.pedal||0,thr,(thr<0&&vF>.5)||(thr>0&&vF<-.5),dt,P);thr=o.pedal;}
+ if(thr>0){if(vF<-.5){vF+=brake*thr*dt;o.brakeOn=true;}else vF+=accel*thr*dt*Math.max(0,1-Math.max(0,vF)/vmax);}
+ else if(thr<0){if(vF>.5){vF-=brake*-thr*dt;o.brakeOn=true;}else vF-=accel*.6*-thr*dt*Math.max(0,1+Math.min(0,vF)/(vmax*S.rev));}
+ else vF-=Math.sign(vF)*Math.min(Math.abs(vF),1.2*dt);
+ if(vF>vmax)vF-=(vF-vmax)*Math.min(1,dt*1.5);
+ vF-=vF*drag*dt*(1+Math.abs(vF)*.03);
+ if(hb){const d=7*dt;vF=Math.abs(vF)<d?0:vF-Math.sign(vF)*d;o.brakeOn=true;}
+ vL*=Math.exp(-S.grip*grip*(hb?.16:P?P.grip:1)*dt);
+ const sfac=clamp(vF/5,-1,1)/(1+Math.abs(vF)/28);const base=S.steer*sfac*(hb?1.5:1),tgt=P?steerYaw(o.steer,vF,base,hb,P):-o.steer*base;
+ o.w+=(tgt-o.w)*Math.min(1,dt*(3+6*grip));o.h=wrapA(o.h+o.w*dt);
+ o.vx=fx*vF+rx*vL;o.vz=fz*vF+rz*vL;o.vF=vF;o.vL=vL;o.acc=(vF-v0)/Math.max(dt,1e-4);o.thr=thr;
 }
 
 // =============== VEHÍCULOS: MODELOS ===============
@@ -1158,6 +1199,7 @@ function buildModel(type,color){
 const SURF={
  asphalt:{grip:1,drag:.015,max:1,name:'Asfalto'},street:{grip:.95,drag:.02,max:1,name:'Calle del pueblo'},
  gravel:{grip:.5,drag:.05,max:.85,name:'Pista de grava',dust:[.78,.71,.58]},dirt:{grip:.42,drag:.07,max:.8,name:'Camino de tierra',dust:[.68,.57,.44]},
+ shoulder:{grip:.8,drag:.035,max:.92,name:'Arcén',dust:[.72,.64,.5]},
  field:{grip:.34,drag:.25,max:.62,name:'Campo de cereal',dust:[.74,.64,.46]},marsh:{grip:.3,drag:.9,max:.35,name:'Humedal'},water:{grip:.25,drag:2.2,max:.18,name:'Agua'},
 };
 const gh=(x,z)=>drivingHeight(x,z);
@@ -1187,22 +1229,10 @@ class Vehicle{
   this.x=x;this.z=z;this.h=h;this.vx=0;this.vz=0;this.w=0;this.vF=0;this.vL=0;this.steer=0;this.y=gh(x,z);this.pitch=0;this.roll=0;this.lean=0;this.acc=0;
   this.surf='street';this.road=-1;this.lights=false;this.siren=false;this.brakeOn=false;this.impact=0;this.thr=0;this.hb=false;this.place(1);}
  get speed(){return Math.hypot(this.vx,this.vz);}
- step(dt,thr,steerIn,hb,prof){const S=this.spec;this.thr=thr;this.hb=hb;
-  if(prof)this.steer=steerToward(this.steer,steerIn,this.vF,dt,prof);
-  else this.steer+=(steerIn-this.steer)*Math.min(1,dt*(Math.abs(steerIn)<Math.abs(this.steer)?8:5));
-  const [sf,ri]=surfaceAt(this.x,this.z);this.surf=sf;this.road=ri;const su=SURF[sf];let grip=su.grip,drag=su.drag,mx=su.max;
-  if(S.offroad&&(sf==='field'||sf==='dirt'||sf==='gravel')){grip=Math.max(grip,.85);drag=Math.min(drag,.05);mx=1;}
-  const fx=Math.sin(this.h),fz=Math.cos(this.h),rx=-fz,rz=fx;let vF=this.vx*fx+this.vz*fz,vL=this.vx*rx+this.vz*rz;const v0=vF,vmax=S.max*mx;this.brakeOn=false;
-  if(thr>0){if(vF<-.5){vF+=S.brake*thr*dt;this.brakeOn=true;}else vF+=S.accel*thr*dt*Math.max(0,1-Math.max(0,vF)/vmax);}
-  else if(thr<0){if(vF>.5){vF-=S.brake*-thr*dt;this.brakeOn=true;}else vF-=S.accel*.6*-thr*dt*Math.max(0,1+Math.min(0,vF)/(vmax*S.rev));}
-  else vF-=Math.sign(vF)*Math.min(Math.abs(vF),1.2*dt);
-  if(vF>vmax)vF-=(vF-vmax)*Math.min(1,dt*1.5);
-  vF-=vF*drag*dt*(1+Math.abs(vF)*.03);
-  if(hb){const d=7*dt;vF=Math.abs(vF)<d?0:vF-Math.sign(vF)*d;this.brakeOn=true;}
-  vL*=Math.exp(-S.grip*grip*(hb?.16:1)*dt);
-  const sfac=clamp(vF/5,-1,1)/(1+Math.abs(vF)/28);const base=S.steer*sfac*(hb?1.5:1),tgt=prof?steerYaw(this.steer,vF,base,hb,prof):-this.steer*base;
-  this.w+=(tgt-this.w)*Math.min(1,dt*(3+6*grip));this.h=wrapA(this.h+this.w*dt);
-  this.vx=fx*vF+rx*vL;this.vz=fz*vF+rz*vL;this.vF=vF;this.vL=vL;this.acc=(vF-v0)/Math.max(dt,1e-4);
+ step(dt,thr,steerIn,hb,prof){const S=this.spec;this.hb=hb;
+  const [sf,ri]=surfaceAt(this.x,this.z);this.surf=sf;this.road=ri;const su=SURF[sf];let grip=su.grip,drag=su.drag,max=su.max;
+  if(S.offroad&&(sf==='field'||sf==='dirt'||sf==='gravel'||sf==='shoulder')){grip=Math.max(grip,.85);drag=Math.min(drag,.05);max=1;}
+  vehicleDynamics(this,S,{grip,drag,max},thr,steerIn,hb,prof,dt);
   this.x=clamp(this.x+this.vx*dt,EXT.x0+15,EXT.x1-15);this.z=clamp(this.z+this.vz*dt,EXT.z0+15,EXT.z1-15);
   this.impact=collideStatic(this);this.place(dt);}
  place(dt){const S=this.spec,fx=Math.sin(this.h),fz=Math.cos(this.h),rx=-fz,rz=fx,L=S.len*.42,W=S.wid*.45;
@@ -1559,20 +1589,6 @@ const VEHICLES=[],NPCS=[],POLICE=[],keys={};
 const WANT={level:0,lost:0,bust:0,speedT:0,cd:{}};
 const SPAWN={x:0,z:0,h:0};
 
-function startupPosition(){
- const pl=DATA.special.spawn||DATA.special.plaza||[(EXT.x0+EXT.x1)/2,(EXT.z0+EXT.z1)/2];
- let best=null,score=Infinity;
- for(const n of GRAPH.nodes)for(const e of n.adj){
-  if(!ROADS[e.ri].drive)continue;
-  const m=GRAPH.nodes[e.to],dx=m.x-n.x,dz=m.z-n.z,len2=dx*dx+dz*dz;
-  const t=Math.max(0,Math.min(1,((pl[0]-n.x)*dx+(pl[1]-n.z)*dz)/len2));
-  const x=n.x+t*dx,z=n.z+t*dz,d=(x-pl[0])**2+(z-pl[1])**2;
-  if(d<score){score=d;best={x,z,h:Math.atan2(dx,dz)};}
- }
- if(!best)throw new Error('No hay una vía transitable para arrancar');
- return best;
-}
-
 // =============== MATAS DE HIERBA Y RASTROJO (cerca de la cámara) ===============
 // Se recolocan al moverse; densidad y color salen de la máscara de parcelas y de la ortofoto.
 const TUFT={mesh:null,cx:1e9,cz:1e9,uTime:{value:0},N:isTouch?3500:9000,R:isTouch?55:80,S:isTouch?1.5:1.2};
@@ -1612,6 +1628,20 @@ function updateTufts(t){TUFT.uTime.value=t;const px=camera.position.x,pz=camera.
   cTmp.setRGB(lerp(cr/255,tr,k),lerp(cg/255,tg,k),lerp(cb/255,tb,k),THREE.SRGBColorSpace);
   _q.setFromEuler(_e.set(0,v*6.283,0));_m.compose(_p.set(x,y,z),_q,_s.set(h*1.4,h,h*1.4));im.setMatrixAt(n,_m);im.setColorAt(n,cTmp);n++;}
  im.count=n;im.instanceMatrix.needsUpdate=true;im.instanceColor.needsUpdate=true;}
+function startupPosition(){
+ const pl=DATA.special.spawn||DATA.special.plaza||[(EXT.x0+EXT.x1)/2,(EXT.z0+EXT.z1)/2];
+ let best=null,score=Infinity;
+ for(const n of GRAPH.nodes)for(const e of n.adj){
+  if(!ROADS[e.ri].drive)continue;
+  const m=GRAPH.nodes[e.to],dx=m.x-n.x,dz=m.z-n.z,len2=dx*dx+dz*dz;
+  const t=Math.max(0,Math.min(1,((pl[0]-n.x)*dx+(pl[1]-n.z)*dz)/len2));
+  const x=n.x+t*dx,z=n.z+t*dz,d=(x-pl[0])**2+(z-pl[1])**2;
+  if(d<score){score=d;best={x,z,h:Math.atan2(dx,dz)};}
+ }
+ if(!best)throw new Error('No hay una vía transitable para arrancar');
+ return best;
+}
+
 // =============== CONSTRUCCIÓN DEL MUNDO ===============
 function buildWorld(){
  buildTerrain();buildGraph();buildRoads();buildWater();buildBuildings();buildLamps();buildVegetation();buildSigns();buildTufts();
